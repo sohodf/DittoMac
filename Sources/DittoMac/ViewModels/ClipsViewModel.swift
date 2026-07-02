@@ -68,12 +68,9 @@ final class ClipsViewModel: ObservableObject {
     // MARK: Actions
 
     func togglePin(_ entry: ClipboardEntry) async {
+        guard let id = entry.id else { return }
         do {
-            if entry.isPinned {
-                try await DatabaseManager.shared.unpin(entry)
-            } else {
-                try await DatabaseManager.shared.pin(entry)
-            }
+            try await DatabaseManager.shared.togglePin(id: id)
             await refresh()
         } catch {
             print("Pin error: \(error)")

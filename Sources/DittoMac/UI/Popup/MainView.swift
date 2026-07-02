@@ -38,7 +38,7 @@ struct MainView: View {
                         Section {
                             ForEach(vm.pinnedClips) { entry in
                                 ClipRowView(entry: entry)
-                                    .id(entry.id)
+                                    .id(rowID(for: entry))
                             }
                         } header: {
                             sectionHeader("Pinned", icon: "pin.fill")
@@ -49,7 +49,7 @@ struct MainView: View {
                         Section {
                             ForEach(vm.recentClips) { entry in
                                 ClipRowView(entry: entry)
-                                    .id(entry.id)
+                                    .id(rowID(for: entry))
                             }
                         } header: {
                             sectionHeader("Recent", icon: "clock")
@@ -58,11 +58,18 @@ struct MainView: View {
                 }
             }
             .onChange(of: vm.selectedID) { newID in
-                if let id = newID {
-                    withAnimation { proxy.scrollTo(id, anchor: .center) }
+                if let id = newID, let entry = vm.clips.first(where: { $0.id == id }) {
+                    withAnimation { proxy.scrollTo(rowID(for: entry), anchor: .center) }
                 }
             }
         }
+    }
+
+    // Folding isPinned into the row id forces SwiftUI to rebuild the row (and its cached
+    // NSMenu) on pin/unpin, working around macOS .contextMenu not refreshing its label
+    // when the row's identity stays the same. See CLAUDE.md gotcha on .contextMenu staleness.
+    private func rowID(for entry: ClipboardEntry) -> String {
+        "\(entry.id.map(String.init) ?? "nil")-\(entry.isPinned)"
     }
 
     private func sectionHeader(_ title: String, icon: String) -> some View {

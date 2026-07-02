@@ -25,7 +25,7 @@ final class DatabaseManager: @unchecked Sendable {
         return ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
     }
 
-    func setup() throws {
+    func setup(at url: URL? = nil) throws {
         var config = Configuration()
         config.prepareDatabase { db in
             // These PRAGMAs must run outside any transaction
@@ -35,7 +35,8 @@ final class DatabaseManager: @unchecked Sendable {
             try db.execute(sql: "PRAGMA busy_timeout=5000")
             try db.execute(sql: "PRAGMA cache_size=-16000")
         }
-        let pool = try DatabasePool(path: databaseURL.path, configuration: config)
+        let targetURL = url ?? databaseURL
+        let pool = try DatabasePool(path: targetURL.path, configuration: config)
         self.dbPool = pool
 
         var migrator = DatabaseMigrator()
@@ -146,20 +147,24 @@ final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    func pin(_ entry: ClipboardEntry) async throws {
-        guard let pool = dbPool, let id = entry.id else { return }
-        let maxOrder = try await pool.read { db in
-            try Int.fetchOne(db, sql: "SELECT COALESCE(MAX(pinOrder), 0) FROM clips WHERE isPinned = 1") ?? 0
-        }
-        try await pool.write { db in
-            try db.execute(sql: "UPDATE clips SET isPinned = 1, pinOrder = ? WHERE id = ?", arguments: [maxOrder + 1, id])
-        }
-    }
-
-    func unpin(_ entry: ClipboardEntry) async throws {
-        guard let pool = dbPool, let id = entry.id else { return }
-        try await pool.write { db in
-            try db.execute(sql: "UPDATE clips SET isPinned = 0, pinOrder = NULL WHERE id = ?", arguments: [id])
+    /// Flips a clip's pinned state based on its *current* row in the database, not any
+    /// caller-supplied snapshot — the read and write happen in the same transaction so the
+    /// decision can never be made from stale data. Returns the new isPinned state.
+    @discardableResult
+    func togglePin(id: Int64) async throws -> Bool {
+        guard let pool = dbPool else { return false }
+        return try await pool.write { db in
+            guard let isPinned = try Bool.fetchOne(db, sql: "SELECT isPinned FROM clips WHERE id = ?", arguments: [id]) else {
+                return false
+            }
+            if isPinned {
+                try db.execute(sql: "UPDATE clips SET isPinned = 0, pinOrder = NULL WHERE id = ?", arguments: [id])
+                return false
+            } else {
+                let maxOrder = try Int.fetchOne(db, sql: "SELECT COALESCE(MAX(pinOrder), 0) FROM clips WHERE isPinned = 1") ?? 0
+                try db.execute(sql: "UPDATE clips SET isPinned = 1, pinOrder = ? WHERE id = ?", arguments: [maxOrder + 1, id])
+                return true
+            }
         }
     }
 

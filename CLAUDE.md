@@ -28,8 +28,10 @@ DittoMac/
 ├── README.md                          ← user-facing docs
 ├── Package.swift                      ← SPM manifest (GRDB dep, macOS 13, -strict-concurrency=minimal)
 ├── Info.plist                         ← LSUIElement=YES (hides Dock icon), bundle ID com.dittomac.app
-├── Makefile                           ← build / run / debug / clean targets (NO codesign)
-├── .github/workflows/build.yml        ← manual-dispatch release workflow
+├── Makefile                           ← build / run / debug / clean / test targets (NO codesign)
+├── .github/workflows/build.yml        ← manual-dispatch release workflow (does NOT run tests)
+├── Tests/DittoMacTests/
+│   └── DatabaseManagerTests.swift     ← Swift Testing suite; each test uses a fresh temp-file DB
 └── Sources/DittoMac/
     ├── main.swift                     ← @NSApplicationMain entry; sets NSApp.activationPolicy = .accessory
     ├── AppDelegate.swift              ← app lifecycle, status item, hotkey wiring, accessibility prompt
@@ -172,6 +174,7 @@ All configurable via Settings → Shortcuts. Stored in UserDefaults as JSON-enco
 make app          # release build → DittoMac.app
 make run          # build + open
 make debug        # debug build → DittoMac-Debug.app
+make test         # swift test — runs Tests/DittoMacTests
 make clean
 
 # After rebuild, kill any running instance first:
@@ -179,6 +182,11 @@ pkill DittoMac; make run
 ```
 
 **Do NOT add codesign to the Makefile.** See "TCC identity" gotcha below.
+
+**Always run `make test` (or `swift test`) before pushing.** The test suite is local-only —
+it is *not* wired into `build.yml`, so nothing else will catch a regression before it ships.
+`swift test` only needs the Xcode Command Line Tools (uses the `Testing` framework, not
+`XCTest`, so it works without a full Xcode install).
 
 ### Release workflow
 
@@ -222,45 +230,59 @@ grant persists as long as the `.app` lives at the same path. Both the Makefile a
 workflow deliberately omit codesign for this reason. Note: on macOS 13+, even unsigned apps
 lose their TCC entry when the binary is replaced, which is why upgrade detection was added.
 
-### 2. CGEvent tap must be `.cghidEventTap`
+### 3. CGEvent tap must be `.cghidEventTap`
 On macOS 14+, `.cgAnnotatedSessionEventTap` silently fails to inject keyboard events.
 Only `.cghidEventTap` works, but it requires Accessibility permission. See
 `PasteHelper.postCmdV()`. If paste stops working in a future macOS, check this first.
 
-### 3. Arrow key modifier flags include `.numericPad`
+### 4. Arrow key modifier flags include `.numericPad`
 macOS sets `.numericPad` (and sometimes `.function`) on *all* arrow key events, even from a
 regular keyboard. `deviceIndependentFlagsMask` includes these bits, so naive comparisons break.
 `ShortcutManager` strips them by intersecting with `realMods = [.command, .shift, .option, .control]`
 before comparing.
 
-### 4. `onGlobalAction` vs `onLocalAction` — do not conflate
+### 5. `onGlobalAction` vs `onLocalAction` — do not conflate
 `onGlobalAction` is set once in `AppDelegate` and must never be overwritten. Early versions
 let `PopupWindowController` overwrite the single `onAction` closure, breaking the global
 hotkey after the first popup open. The fix was two separate closures.
 
-### 5. ⌫ guard for search text field
+### 6. ⌫ guard for search text field
 The `.delete` shortcut uses keyCode 51 (backspace). When the search `NSTextField` is focused,
 backspace must reach the text field, not delete the selected clip. `ShortcutManager` checks
 `NSApp.keyWindow?.firstResponder is NSTextView` and passes the event through when true.
 
-### 6. Paste timing — two nested `asyncAfter` delays
+### 7. Paste timing — two nested `asyncAfter` delays
 The paste flow needs 80ms for the previous app to activate before Cmd+V is sent, then a
 further 50ms for the event injection. Collapsing to a single delay or using 0ms causes missed
 pastes in some apps (especially Electron-based ones). Do not reduce these delays.
 
-### 7. Carbon callback — file-scope global, not `Unmanaged`
+### 8. Carbon callback — file-scope global, not `Unmanaged`
 The Carbon `InstallEventHandler` callback is a plain C function — it cannot capture Swift
 context. The manager instance is stored in a `nonisolated(unsafe) private var _shortcutManager`
 file-scope global. Using `Unmanaged` is fragile across rebuilds. This pattern is intentional.
 
-### 8. Swift concurrency — `-strict-concurrency=minimal`
+### 9. Swift concurrency — `-strict-concurrency=minimal`
 `Package.swift` passes `-strict-concurrency=minimal` because GRDB 6.x + AppKit have many
 `Sendable` violations under `complete` checking. Do not remove this flag without a significant
 migration effort.
 
-### 9. `ClipboardMonitor` self-capture and DittoMac exclusion
+### 10. `ClipboardMonitor` self-capture and DittoMac exclusion
 The monitor checks `sourceApp == Bundle.main.bundleIdentifier` and drops its own pastes to
 avoid feedback loops when loading clips into `NSPasteboard` during paste flow.
+
+### 11. `.contextMenu` on macOS can serve a stale menu — pair state into row `.id()`
+SwiftUI's `.contextMenu(menuItems:)` on macOS is backed by an `NSMenu` that AppKit builds and
+caches against the hosting view's identity. If a `ForEach` row's `.id()` doesn't change across
+a state update, right-clicking the *same* row can keep showing the menu content that was true
+the first time that identity rendered, even though the underlying `@Published` data has since
+changed. Symptom hit in practice: pinning a clip left the context menu showing "Pin" instead of
+"Unpin" forever, because the row's `.id()` was just `entry.id` and didn't change when
+`isPinned` flipped. Fix: fold any state the menu depends on into the row's `.id()` (see
+`MainView.rowID(for:)`, which uses `"\(id)-\(isPinned)"`) so a state change forces SwiftUI to
+fully rebuild the row and its `NSMenu`. Pair this with making the underlying toggle logic
+itself DB-authoritative (`DatabaseManager.togglePin(id:)` reads-then-writes the current DB
+state inside one transaction, never trusting a possibly-stale Swift-side struct) — the `.id()`
+trick fixes the *display*, but the decision logic must not depend on stale state either.
 
 ---
 
@@ -275,4 +297,6 @@ avoid feedback loops when loading clips into `NSPasteboard` during paste flow.
 | Add a new settings pane | New SwiftUI view under `UI/Settings/`, add tab to `SettingsView.swift` |
 | Debug paste not working | Check Accessibility grant, verify `.cghidEventTap` tap, check timing delays in `paste()` |
 | Debug hotkey not firing | Check `_shortcutManager` is set, verify `onGlobalAction` not overwritten |
+| Debug pin/unpin UI not updating | `DatabaseManager.togglePin(id:)` (DB-authoritative toggle), `MainView.rowID(for:)` (forces row/menu rebuild) — see gotcha #11 |
 | Release a new version | Trigger `build.yml` workflow dispatch with version tag |
+| Run the test suite | `make test` / `swift test` — see `Tests/DittoMacTests/` |
