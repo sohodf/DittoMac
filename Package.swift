@@ -18,5 +18,10 @@ let package = Package(
                 .unsafeFlags(["-strict-concurrency=minimal"])
             ]
         ),
+        .testTarget(
+            name: "DittoMacTests",
+            dependencies: ["DittoMac"],
+            path: "Tests/DittoMacTests"
+        ),
     ]
 )

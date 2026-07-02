@@ -2,11 +2,15 @@ APP_NAME  = DittoMac
 APP_BUNDLE = $(APP_NAME).app
 BUILD_DIR  = .build/release
 
-.PHONY: build app run debug clean
+.PHONY: build app run debug clean test
 
 ## Build release binary
 build:
 	swift build -c release 2>&1
+
+## Run the test suite
+test:
+	swift test 2>&1
 
 ## Package into a runnable .app bundle
 app: build
