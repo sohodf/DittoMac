@@ -51,6 +51,33 @@ final class DatabaseManagerTests {
         return try #require(inserted?.id)
     }
 
+    /// Builds an entry with an explicit `crc32`, `contentType` and `createdAt` — the fields the
+    /// dedup path in `store(_:)` keys on / bumps.
+    private func makeEntry(
+        text: String,
+        crc32: UInt32,
+        contentType: ContentType = .text,
+        createdAt: Date
+    ) -> ClipboardEntry {
+        ClipboardEntry(
+            id: nil,
+            contentType: contentType,
+            content: text,
+            contentRTF: nil,
+            contentImage: contentType == .image ? Data([0x1]) : nil,
+            contentFiles: nil,
+            sourceApp: "com.test.app",
+            sourceAppName: "Test App",
+            createdAt: createdAt,
+            lastPastedAt: nil,
+            pasteCount: 0,
+            isPinned: false,
+            pinOrder: nil,
+            title: nil,
+            crc32: crc32
+        )
+    }
+
     // MARK: - insert / fetchRecent baseline
 
     @Test func insert_and_fetchRecent_roundTrip() async throws {
@@ -61,6 +88,62 @@ final class DatabaseManagerTests {
         #expect(recent.count == 2)
         // createdAt DESC: most recently inserted first
         #expect(recent.first?.content == "second")
+    }
+
+    // MARK: - store (dedup / bump-to-top)
+
+    @Test func store_newContent_insertsRow() async throws {
+        try await db.store(makeEntry(text: "brand new", crc32: 1, createdAt: Date()))
+
+        let recent = try await db.fetchRecent()
+        #expect(recent.count == 1)
+        #expect(recent.first?.content == "brand new")
+    }
+
+    /// The core "misses many clips" bug: re-copying content that already exists used to be
+    /// silently dropped. It must instead resurface that entry at the top of history — without
+    /// creating a duplicate row.
+    @Test func store_duplicateContent_doesNotDuplicate_andBumpsToTop() async throws {
+        let base = Date(timeIntervalSince1970: 1_000_000)
+        try await db.store(makeEntry(text: "A", crc32: 1, createdAt: base))
+        try await db.store(makeEntry(text: "B", crc32: 2, createdAt: base.addingTimeInterval(1)))
+        // Re-copy A later — same crc32, newer timestamp.
+        try await db.store(makeEntry(text: "A", crc32: 1, createdAt: base.addingTimeInterval(2)))
+
+        let recent = try await db.fetchRecent()
+        #expect(recent.count == 2)          // no duplicate row for A
+        #expect(recent.first?.crc32 == 1)   // A bumped back to the top
+        #expect(recent.first?.content == "A")
+    }
+
+    /// Dedup is keyed on crc32 AND contentType, so a hash collision across content types must
+    /// not merge unrelated clips.
+    @Test func store_sameCrc_differentContentType_areKeptSeparate() async throws {
+        let base = Date(timeIntervalSince1970: 1_000_000)
+        try await db.store(makeEntry(text: "text", crc32: 7, contentType: .text, createdAt: base))
+        try await db.store(makeEntry(text: "[img]", crc32: 7, contentType: .image, createdAt: base.addingTimeInterval(1)))
+
+        let recent = try await db.fetchRecent()
+        #expect(recent.count == 2)
+    }
+
+    /// Bumping a duplicate's createdAt must not disturb pinned-first ordering: a pinned entry
+    /// stays at the top (it sorts by pinOrder, not createdAt) when re-copied.
+    @Test func store_duplicate_preservesPinnedOrdering() async throws {
+        let base = Date(timeIntervalSince1970: 1_000_000)
+        try await db.store(makeEntry(text: "pinned", crc32: 1, createdAt: base))
+        let pinnedID = try #require(try await db.fetchRecent().first { $0.crc32 == 1 }?.id)
+        try await db.togglePin(id: pinnedID)
+
+        try await db.store(makeEntry(text: "recent", crc32: 2, createdAt: base.addingTimeInterval(1)))
+        // Re-copy the pinned entry.
+        try await db.store(makeEntry(text: "pinned", crc32: 1, createdAt: base.addingTimeInterval(2)))
+
+        let recent = try await db.fetchRecent()
+        #expect(recent.count == 2)
+        let first = try #require(recent.first)
+        #expect(first.id == pinnedID)
+        #expect(first.isPinned == true)
     }
 
     // MARK: - togglePin
