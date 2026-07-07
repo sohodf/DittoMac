@@ -102,6 +102,27 @@ final class DatabaseManager: @unchecked Sendable {
         try await enforceHistoryLimit()
     }
 
+    /// Inserts a new clip, or — if an identical clip already exists — bumps that existing
+    /// clip to the top of history by refreshing its createdAt. Atomic (find-or-insert happens
+    /// in one write transaction, so concurrent captures can't race a check-then-insert).
+    func store(_ entry: ClipboardEntry) async throws {
+        guard let pool = dbPool else { return }
+        try await pool.write { db in
+            // Match on crc32 AND contentType so a text/image/rtf/file collision can't merge.
+            if let id = try Int64.fetchOne(db, sql: """
+                SELECT id FROM clips WHERE crc32 = ? AND contentType = ?
+                ORDER BY createdAt DESC LIMIT 1
+                """, arguments: [entry.crc32, entry.contentType]) {
+                try db.execute(sql: "UPDATE clips SET createdAt = ? WHERE id = ?",
+                               arguments: [entry.createdAt, id])
+            } else {
+                var e = entry
+                try e.insert(db)
+            }
+        }
+        try await enforceHistoryLimit()
+    }
+
     func fetchRecent(limit: Int = 200) async throws -> [ClipboardEntry] {
         guard let pool = dbPool else { return [] }
         return try await pool.read { db in

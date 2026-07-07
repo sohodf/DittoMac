@@ -27,11 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitor.onNewClip = { entry in
             Task {
                 do {
-                    guard try await !DatabaseManager.shared.isDuplicate(crc32: entry.crc32) else { return }
                     let settings = SettingsViewModel.shared
                     if entry.contentType == .image && !settings.captureImages { return }
                     if entry.contentType == .file  && !settings.captureFiles  { return }
-                    try await DatabaseManager.shared.insert(entry)
+                    try await DatabaseManager.shared.store(entry)
                     await ClipsViewModel.shared.refresh()
                 } catch {
                     print("Monitor insert error: \(error)")

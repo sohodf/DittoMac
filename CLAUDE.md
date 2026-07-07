@@ -82,9 +82,14 @@ DittoMac/
 ### Clipboard capture flow
 ```
 NSPasteboard (poll 0.5s) → ClipboardMonitor.poll()
-  → isDuplicate(crc32) check → insert() → enforceHistoryLimit()
+  → capture-setting checks → DatabaseManager.store() → enforceHistoryLimit()
   → ClipsViewModel.shared.refresh()
 ```
+`store()` is find-or-insert in one write transaction: if a clip with the same
+`(crc32, contentType)` already exists it bumps that row's `createdAt` to the top instead of
+inserting a duplicate; otherwise it inserts. This replaced an older `isDuplicate(crc32)` guard
+that *silently dropped* any re-copied content (see gotcha #12). `isDuplicate(crc32:)` still
+exists but is no longer on the capture path.
 
 ### Paste flow (critical — see gotchas)
 ```
@@ -283,6 +288,18 @@ fully rebuild the row and its `NSMenu`. Pair this with making the underlying tog
 itself DB-authoritative (`DatabaseManager.togglePin(id:)` reads-then-writes the current DB
 state inside one transaction, never trusting a possibly-stale Swift-side struct) — the `.id()`
 trick fixes the *display*, but the decision logic must not depend on stale state either.
+
+### 12. Dedup must bump-to-top, not drop — re-copies are the common case
+The original capture path guarded inserts with `isDuplicate(crc32)` over *all-time* history and
+`return`ed on a match, so any content the user had *ever* copied before was silently dropped —
+felt like "the app misses many clips." Most everyday copies are repeats (URLs, snippets, emails,
+commands), so this hit constantly, and the matched older entry wasn't resurfaced either. Fix:
+`DatabaseManager.store(_:)` does find-or-insert atomically in one write transaction — on a
+`(crc32, contentType)` match it bumps the existing row's `createdAt` to the top (same mechanism as
+`recordPaste`), else inserts. This mirrors the app's existing "paste/⌘C moves clip to top" UX and
+removes the check-then-insert race between concurrent `onNewClip` `Task`s. Match on `contentType`
+too, so a CRC32 collision across types can't merge unrelated clips. Regression tests:
+`store_*` in `DatabaseManagerTests.swift`.
 
 ---
 
