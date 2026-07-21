@@ -136,7 +136,8 @@ User presses Enter in popup
 | crc32 | INTEGER | dedup checksum |
 
 **FTS5 virtual table `clips_fts`** mirrors `content` + `title` with triggers for insert/
-update/delete. Search uses `bm25()` ranking.
+update/delete. **No longer used by `search()`** — see gotcha #13. The table and its triggers
+are retained (they still index on write) but the query path now uses `LIKE` substring matching.
 
 **Fetch order:** `isPinned DESC, pinOrder ASC (pinned only), createdAt DESC`
 
@@ -303,6 +304,20 @@ too, so a CRC32 collision across types can't merge unrelated clips. Regression t
 
 ---
 
+### 13. Search must be substring, not FTS5 prefix — LIKE, not MATCH
+`search()` originally used FTS5 (`clips_fts MATCH '"token"*'`). FTS5 prefix queries only match
+at *token boundaries* — `"foo"*` matches `foobar` but never `barfoo` or the middle of a word.
+Symptom: searching `Manager` would not find `DatabaseManager`, and users complained they had to
+type the *complete* word/phrase to get any result. Fix: `search()` now matches with
+`lower(content) LIKE '%token%' ESCAPE '\'` (also over `title`), one clause per whitespace token,
+ANDed — so every token must appear as a substring, in any order, anywhere. `lower()` on both
+sides gives full (incl. non-ASCII) case-insensitivity; SQLite's built-in `LIKE` only folds ASCII.
+User wildcards (`%`, `_`) and the escape char are escaped via `escapeLikePattern`. Ordering is
+most-recent-first (pinned lead), matching `fetchRecent` — the old `bm25()` relevance ranking is
+gone by design. Trade-off: `LIKE '%…%'` can't use an index, so it's a full scan — fine at the
+default 500-row `historyLimit`, revisit if the limit grows large. Regression tests: `search_*`
+in `DatabaseManagerTests.swift`.
+
 ## Where to look for common tasks
 
 | Task | File(s) |
@@ -312,6 +327,7 @@ too, so a CRC32 collision across types can't merge unrelated clips. Regression t
 | Add a database column | New migration in `DatabaseManager.setup()`, update `ClipboardEntry` struct |
 | Change polling interval | `ClipboardMonitor.pollInterval` |
 | Add a new settings pane | New SwiftUI view under `UI/Settings/`, add tab to `SettingsView.swift` |
+| Debug search missing/partial results | `DatabaseManager.search(_:)` — LIKE substring matching, not FTS5; see gotcha #13 |
 | Debug paste not working | Check Accessibility grant, verify `.cghidEventTap` tap, check timing delays in `paste()` |
 | Debug hotkey not firing | Check `_shortcutManager` is set, verify `onGlobalAction` not overwritten |
 | Debug pin/unpin UI not updating | `DatabaseManager.togglePin(id:)` (DB-authoritative toggle), `MainView.rowID(for:)` (forces row/menu rebuild) — see gotcha #11 |

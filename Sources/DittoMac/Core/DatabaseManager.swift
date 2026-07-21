@@ -141,24 +141,45 @@ final class DatabaseManager: @unchecked Sendable {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return try await fetchRecent(limit: limit) }
 
-        let ftsQuery = trimmed
-            .split(separator: " ")
-            .map { token -> String in
-                let escaped = token.replacingOccurrences(of: "\"", with: "\"\"")
-                return "\"\(escaped)\"*"
-            }
-            .joined(separator: " ")
+        // Partial (substring) matching: every whitespace-separated token must appear somewhere
+        // in the clip's content or title. We deliberately use `LIKE '%token%'` rather than FTS5
+        // here: FTS5 MATCH only prefix-matches at token boundaries (`"foo"*` matches "foobar" but
+        // NOT "barfoo" or the middle of a word), which forced users to type the start of a whole
+        // word to get a hit. LIKE gives true substring matching. `lower()` on both sides makes it
+        // case-insensitive for non-ASCII too (SQLite's built-in LIKE only folds ASCII case).
+        // Results are ordered most-recent-first (pinned clips still lead), matching fetchRecent.
+        let tokens = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+
+        var clauses: [String] = []
+        var arguments: [DatabaseValueConvertible] = []
+        for token in tokens {
+            let pattern = "%\(Self.escapeLikePattern(token.lowercased()))%"
+            clauses.append("(lower(content) LIKE ? ESCAPE '\\' OR lower(IFNULL(title, '')) LIKE ? ESCAPE '\\')")
+            arguments.append(pattern)
+            arguments.append(pattern)
+        }
+        arguments.append(limit)
+
+        let whereClause = clauses.joined(separator: " AND ")
 
         return try await pool.read { db in
             try ClipboardEntry.fetchAll(db, sql: """
-                SELECT clips.*
-                FROM clips
-                JOIN clips_fts ON clips.id = clips_fts.rowid
-                WHERE clips_fts MATCH ?
-                ORDER BY clips.isPinned DESC, bm25(clips_fts), clips.createdAt DESC
+                SELECT * FROM clips
+                WHERE \(whereClause)
+                ORDER BY isPinned DESC,
+                         CASE WHEN isPinned = 1 THEN pinOrder ELSE NULL END ASC,
+                         createdAt DESC
                 LIMIT ?
-            """, arguments: [ftsQuery, limit])
+            """, arguments: StatementArguments(arguments))
         }
+    }
+
+    /// Escapes LIKE wildcards (`%`, `_`) and the escape char (`\`) so user input is matched
+    /// literally. Paired with `ESCAPE '\'` in the query. Backslash must be escaped first.
+    private static func escapeLikePattern(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\")
+         .replacingOccurrences(of: "%", with: "\\%")
+         .replacingOccurrences(of: "_", with: "\\_")
     }
 
     func isDuplicate(crc32: UInt32) async throws -> Bool {

@@ -146,6 +146,70 @@ final class DatabaseManagerTests {
         #expect(first.isPinned == true)
     }
 
+    // MARK: - search (partial / substring matching)
+
+    /// The core search bug: a query in the *middle* of a word must match. FTS5 prefix queries
+    /// only matched token starts, so "Manager" would not find "DatabaseManager" — users had to
+    /// type the whole word. Substring matching must find it.
+    @Test func search_matchesSubstringInMiddleOfWord() async throws {
+        _ = try await insertEntry(text: "DatabaseManager")
+
+        let results = try await db.search("Manager")
+        #expect(results.count == 1)
+        #expect(results.first?.content == "DatabaseManager")
+    }
+
+    /// Prefix matches must keep working too.
+    @Test func search_matchesPrefix() async throws {
+        _ = try await insertEntry(text: "hello world")
+
+        let results = try await db.search("hel")
+        #expect(results.count == 1)
+    }
+
+    /// Search is case-insensitive.
+    @Test func search_isCaseInsensitive() async throws {
+        _ = try await insertEntry(text: "The Quick Brown Fox")
+
+        let results = try await db.search("brown")
+        #expect(results.count == 1)
+    }
+
+    /// Multiple tokens are ANDed and may appear in any order / anywhere in the content.
+    @Test func search_multipleTokens_allMustMatch_inAnyOrder() async throws {
+        _ = try await insertEntry(text: "the quick brown fox")
+        _ = try await insertEntry(text: "the lazy dog")
+
+        let both = try await db.search("fox quick")
+        #expect(both.count == 1)
+        #expect(both.first?.content == "the quick brown fox")
+
+        let none = try await db.search("fox dog")
+        #expect(none.isEmpty)
+    }
+
+    /// Results come back most-recent-first (pinned lead), matching fetchRecent's ordering.
+    @Test func search_ordersMostRecentFirst() async throws {
+        let older = makeEntry(text: "match one", crc32: 1, createdAt: Date(timeIntervalSince1970: 1_000_000))
+        let newer = makeEntry(text: "match two", crc32: 2, createdAt: Date(timeIntervalSince1970: 1_000_100))
+        try await db.store(older)
+        try await db.store(newer)
+
+        let results = try await db.search("match")
+        #expect(results.count == 2)
+        #expect(results.first?.content == "match two")
+    }
+
+    /// LIKE wildcards in the query are treated literally, not as wildcards.
+    @Test func search_treatsWildcardsLiterally() async throws {
+        _ = try await insertEntry(text: "100% done")
+        _ = try await insertEntry(text: "50 cents")
+
+        let results = try await db.search("100%")
+        #expect(results.count == 1)
+        #expect(results.first?.content == "100% done")
+    }
+
     // MARK: - togglePin
 
     @Test func togglePin_onUnpinnedEntry_setsIsPinnedAndPinOrder() async throws {
