@@ -96,9 +96,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         guard let button = statusItem?.button else { return }
 
-        if let img = NSImage(systemSymbolName: "clipboard", accessibilityDescription: "DittoMac") {
+        // Try a few SF Symbols in order; older macOS may not have all of them.
+        let symbolNames = ["clipboard", "doc.on.clipboard", "list.clipboard", "doc.on.doc"]
+        var iconImage: NSImage?
+        for name in symbolNames {
+            if let img = NSImage(systemSymbolName: name, accessibilityDescription: "DittoMac") {
+                iconImage = img
+                break
+            }
+        }
+        if let img = iconImage {
             img.isTemplate = true
             button.image = img
+        } else {
+            // Last-resort fallback so the status item is never blank/invisible.
+            button.title = "📋"
         }
         // Left-click → popup, right-click → menu
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
