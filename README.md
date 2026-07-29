@@ -90,13 +90,8 @@ Sources/DittoMac/
 
 1. Download **DittoMac.dmg** from the [Releases](https://github.com/sohodf/DittoMac/releases) page
 2. Open the DMG and drag **DittoMac.app** to Applications
-3. Remove the macOS quarantine flag (required for apps not signed with an Apple Developer ID):
-
-```bash
-xattr -dr com.apple.quarantine /Applications/DittoMac.app
-```
-
-4. Open DittoMac — grant **Accessibility** permission when prompted (needed for paste simulation)
+3. DittoMac isn't notarized by Apple (no paid Developer Program membership), so the first launch is blocked as being from an unidentified developer: **Control-click (or right-click) DittoMac in Applications → Open**, then confirm **Open** in the dialog. One-time step per install.
+4. Grant **Accessibility** permission when prompted (needed for paste simulation)
 
 ## Database location
 

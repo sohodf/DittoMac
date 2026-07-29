@@ -16,7 +16,7 @@ No Xcode project — uses Swift Package Manager + a Makefile.
 
 - **Repo:** https://github.com/sohodf/DittoMac
 - **Min macOS:** 13 Ventura (tested on 15 Sequoia)
-- **Releases:** GitHub Releases, manual-dispatch workflow, unsigned DMG
+- **Releases:** GitHub Releases, manual-dispatch workflow, ad-hoc-signed DMG (CI only — see gotcha #2)
 
 ---
 
@@ -29,7 +29,8 @@ DittoMac/
 ├── Package.swift                      ← SPM manifest (GRDB dep, macOS 13, -strict-concurrency=minimal)
 ├── Info.plist                         ← LSUIElement=YES (hides Dock icon), bundle ID com.dittomac.app
 ├── Makefile                           ← build / run / debug / clean / test targets (NO codesign)
-├── .github/workflows/build.yml        ← manual-dispatch release workflow (does NOT run tests)
+├── .github/workflows/build.yml        ← manual-dispatch release workflow (does NOT run tests);
+│                                         ad-hoc signs the packaged .app (CI only, see gotcha #2)
 ├── Tests/DittoMacTests/
 │   └── DatabaseManagerTests.swift     ← Swift Testing suite; each test uses a fresh temp-file DB
 └── Sources/DittoMac/
@@ -187,7 +188,10 @@ make clean
 pkill DittoMac; make run
 ```
 
-**Do NOT add codesign to the Makefile.** See "TCC identity" gotcha below.
+**Do NOT add codesign to the Makefile.** The CI release workflow *does* ad-hoc sign the
+packaged app (see "Release workflow" below and gotcha #2) — that's deliberate and different
+from local builds. Local builds via the Makefile must stay unsigned so Accessibility grants
+survive repeated `make run` cycles during development.
 
 **Always run `make test` (or `swift test`) before pushing.** The test suite is local-only —
 it is *not* wired into `build.yml`, so nothing else will catch a regression before it ships.
@@ -200,7 +204,8 @@ File: `.github/workflows/build.yml`
 
 - Trigger: `workflow_dispatch` with `version` input (e.g. `v1.0.2`)
 - Builds with `swift build -c release` on `macos-15`
-- Packages `.app` manually (no Xcode, no codesign)
+- Packages `.app` manually (no Xcode)
+- Ad-hoc signs the packaged app (`codesign --deep --force --sign -`) — CI only, see gotcha #2
 - Creates UDZO-compressed DMG with `/Applications` symlink
 - Auto-generates release notes from `git log` since previous tag
 - Uploads DMG to a new GitHub Release via `softprops/action-gh-release@v2`
@@ -208,7 +213,7 @@ File: `.github/workflows/build.yml`
 
 **User install steps for downloaded build:**
 ```bash
-xattr -dr com.apple.quarantine /Applications/DittoMac.app
+# Control-click (or right-click) DittoMac.app in Applications -> Open, confirm Open
 # Grant Accessibility when prompted on first launch
 # If permission shows "already enabled" but doesn't work:
 tccutil reset Accessibility com.dittomac.app
@@ -228,13 +233,37 @@ runs `tccutil reset Accessibility com.dittomac.app` to clear the stale TCC entry
 re-prompts. If `tccutil` fails (requires sudo), `showManualAccessibilityResetAlert()` guides
 the user to toggle the switch in System Settings → Privacy & Security → Accessibility.
 
-### 2. TCC identity — NEVER codesign the binary
+### 2. TCC identity — never codesign the Makefile build; CI ad-hoc signs, deliberately
 macOS TCC (Transparency, Consent, Control) tracks apps by *code identity*. An ad-hoc signed
 app (`codesign --force --sign -`) gets a new identity on *every build*, so Accessibility
-permission is lost after each rebuild. An **unsigned** app is tracked by **bundle path** — the
-grant persists as long as the `.app` lives at the same path. Both the Makefile and the CI
-workflow deliberately omit codesign for this reason. Note: on macOS 13+, even unsigned apps
-lose their TCC entry when the binary is replaced, which is why upgrade detection was added.
+permission is lost after each rebuild. An app with only the bare linker-applied ad-hoc stub
+(no `codesign` step at all — what `swift build` produces on its own) is tracked more loosely
+by **bundle path**, so the grant mostly persists across repeated rebuilds at the same path.
+
+This is why **the Makefile must never add codesign** — `make run` during active development
+rebuilds constantly, and minting a new identity on every single run would mean re-granting
+Accessibility every time.
+
+**The CI release workflow is different and *does* ad-hoc sign** (`codesign --deep --force
+--sign -`, added in `build.yml`). Verified locally (built the DMG, stamped a real
+`com.apple.quarantine` attribute, installed via a real Finder copy, opened it): without this
+signing step, the packaged app's linker-applied stub has no `Info.plist` binding and no sealed
+Resources, which macOS reads as a broken signature — first launch shows a dead-end **"DittoMac.app
+is damaged and can't be opened. You should move it to the Trash"** dialog with no bypass option,
+forcing the `xattr -dr` Terminal workaround. Full `--deep` ad-hoc signing fixes that: the
+identifier matches (`com.dittomac.app` instead of the mismatched default `DittoMac`), the seal is
+complete, and the dialog becomes the standard, bypassable "unidentified developer" Gatekeeper
+prompt.
+
+This doesn't reintroduce the TCC churn problem for end users specifically because each CI
+release is the *only* build of that version anyone will run — one release, one new identity,
+same cadence the version-bump + `tccutil reset` logic in gotcha #1 already handles. It only
+would be a problem if applied to the Makefile, where the identity would change on every local
+rebuild instead of once per release.
+
+Note: on macOS 13+, even a bundle-path-tracked (non-codesigned) app loses its TCC entry when
+the binary is replaced, which is why upgrade detection (gotcha #1) was added regardless of
+signing.
 
 ### 3. CGEvent tap must be `.cghidEventTap`
 On macOS 14+, `.cgAnnotatedSessionEventTap` silently fails to inject keyboard events.

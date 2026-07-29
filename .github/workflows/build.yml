@@ -49,11 +49,30 @@ jobs:
           cp .build/release/DittoMac "$APP/Contents/MacOS/"
           cp Info.plist "$APP/Contents/"
           printf 'APPLDiMc' > "$APP/Contents/PkgInfo"
-          # Intentionally NOT code-signed.
-          # Ad-hoc signing changes the TCC identity every build, causing
-          # repeated Accessibility permission prompts. Unsigned apps are
-          # tracked by bundle path in TCC, so the grant persists across updates.
-          # Users remove quarantine with xattr -dr after downloading.
+
+      - name: Ad-hoc sign release .app (CI only — do not add this to the Makefile)
+        run: |
+          # The Swift linker's automatic ad-hoc stub only covers the raw
+          # executable (no Info.plist binding, no sealed Resources). Verified
+          # locally: a released DMG built that way shows a dead-end "DittoMac.app
+          # is damaged and can't be opened" dialog on first launch (no "Open
+          # Anyway" option), forcing users to run `xattr -dr` in Terminal.
+          # `codesign --deep --force --sign -` recursively ad-hoc-signs the
+          # whole bundle under the correct com.dittomac.app identifier,
+          # producing one consistent seal. Verified locally: this replaces the
+          # dead-end dialog with the standard, bypassable "unidentified
+          # developer" Gatekeeper prompt (Control-click -> Open), no CLI needed.
+          #
+          # This step is release-only and intentionally NOT mirrored in the
+          # Makefile. Every CI release only ever installs one binary per
+          # version, so it mints exactly one new TCC identity per release —
+          # the same cadence the existing tccutil-reset-on-version-change
+          # logic in AppDelegate already handles. Adding this to the Makefile
+          # would instead mint a new identity on every local `make run`,
+          # forcing an Accessibility re-grant on every rebuild during
+          # development. See CLAUDE.md gotcha #2.
+          codesign --deep --force --sign - DittoMac.app
+          codesign --verify --deep --strict DittoMac.app
 
       - name: Create DMG
         run: |
@@ -96,11 +115,8 @@ jobs:
 
           1. Download **${{ env.dmg_name }}** and open it
           2. Drag **DittoMac.app** to your Applications folder
-          3. Remove the macOS quarantine flag (required for unsigned apps):
-          \`\`\`bash
-          xattr -dr com.apple.quarantine /Applications/DittoMac.app
-          \`\`\`
-          4. Open DittoMac — grant **Accessibility** permission when prompted
+          3. DittoMac isn't notarized by Apple (no paid Developer Program membership), so the first launch is blocked as being from an unidentified developer: **Control-click (or right-click) DittoMac in Applications -> Open**, then confirm **Open** in the dialog. One-time step per install.
+          4. Grant **Accessibility** permission when prompted
 
           **Asset:** \`${{ env.dmg_name }}\` (${{ env.dmg_size }})
           NOTES
