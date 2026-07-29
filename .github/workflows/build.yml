@@ -104,7 +104,18 @@ jobs:
             HEADER="Changes since $PREV"
           fi
           COMMITS=$(git log "$RANGE" --pretty=format:"- %s (%h)" 2>/dev/null || echo "- Initial release")
-          BODY=$(cat <<NOTES
+          # Write the heredoc directly into a `{ ... } >> "$GITHUB_OUTPUT"` group
+          # rather than capturing it via `BODY=$(cat <<NOTES ... NOTES)`. Bash's
+          # parser tracks quote balance across the whole span of a $(...)
+          # command substitution (including heredoc bodies) to find its
+          # matching closing paren — a single literal apostrophe anywhere in
+          # the heredoc text below (e.g. "isn't") throws that off and fails
+          # with "unexpected EOF while looking for matching `''" at runtime.
+          # Grouping with { } instead of $() avoids that paren-matching scan
+          # entirely, so normal prose with contractions is safe here.
+          {
+            echo "body<<EOF"
+            cat <<NOTES
           ## $HEADER
 
           $COMMITS
@@ -120,10 +131,8 @@ jobs:
 
           **Asset:** \`${{ env.dmg_name }}\` (${{ env.dmg_size }})
           NOTES
-          )
-          echo "body<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$BODY"    >> "$GITHUB_OUTPUT"
-          echo "EOF"      >> "$GITHUB_OUTPUT"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
